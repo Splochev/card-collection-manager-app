@@ -32,6 +32,11 @@ export interface UseNavigationSearchOptions {
    * @default 2
    */
   wishlistPageIndex?: number;
+  /**
+   * Index of the decks page (uses query params).
+   * @default 3
+   */
+  decksPageIndex?: number;
 }
 
 export interface UseNavigationSearchResult {
@@ -71,6 +76,7 @@ export function useNavigationSearch(
     cardsPageIndex = 0,
     collectionPageIndex = 1,
     wishlistPageIndex = 2,
+    decksPageIndex = 3,
   } = options;
 
   const location = useLocation();
@@ -81,6 +87,14 @@ export function useNavigationSearch(
   const cardsPage = pages[cardsPageIndex];
   const collectionPage = pages[collectionPageIndex];
   const wishlistPage = pages[wishlistPageIndex];
+  const decksPage = pages[decksPageIndex];
+  const isQueryFilterPage = useCallback(
+    (pathname: string) =>
+      [wishlistPage, decksPage].some(
+        (page) => page && pathname.includes(page.path),
+      ),
+    [wishlistPage, decksPage],
+  );
 
   // Sync search input with URL
   useEffect(() => {
@@ -96,15 +110,15 @@ export function useNavigationSearch(
       // For Collection page, read from query params
       const filter = searchParams.get('filter') || '';
       setSearchValue(filter.toUpperCase());
-    } else if (wishlistPage && location.pathname.includes(wishlistPage.path)) {
-      // For Wishlist page, read from query params
+    } else if (isQueryFilterPage(location.pathname)) {
+      // For Wishlist and Decks pages, read from query params
       const filter = searchParams.get('filter') || '';
       setSearchValue(filter.toUpperCase());
     } else {
       // For other pages, clear search
       setSearchValue('');
     }
-  }, [location.pathname, searchParams, cardsPage, collectionPage, wishlistPage]);
+  }, [location.pathname, searchParams, cardsPage, collectionPage, isQueryFilterPage]);
 
   const handleSearch = useCallback(
     (value: string) => {
@@ -130,8 +144,8 @@ export function useNavigationSearch(
         navigate(`${location.pathname}?${newParams.toString()}`, {
           replace: true,
         });
-      } else if (wishlistPage && location.pathname.includes(wishlistPage.path)) {
-        // For Wishlist page, update query params
+      } else if (isQueryFilterPage(location.pathname)) {
+        // For Wishlist and Decks pages, update query params
         const newParams = new URLSearchParams(searchParams);
         if (upperValue) {
           newParams.set('filter', upperValue);
@@ -143,7 +157,7 @@ export function useNavigationSearch(
         });
       }
     },
-    [location.pathname, navigate, searchParams, cardsPage, collectionPage, wishlistPage]
+    [location.pathname, navigate, searchParams, cardsPage, collectionPage, isQueryFilterPage]
   );
 
   const debouncedHandleSearch = useMemo(

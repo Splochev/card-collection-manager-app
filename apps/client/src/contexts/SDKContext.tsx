@@ -91,4 +91,12 @@ export function useCardsManager() {
   return sdk.cardsManager;
 }
 
+/**
+ * Hook to access just the DecksManager from SDK.
+ */
+export function useDecksManager() {
+  const sdk = useSDK();
+  return sdk.decksManager;
+}
+
 export default SDKContext;

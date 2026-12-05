@@ -8,6 +8,7 @@ import { ScrapeModule } from './modules/scrape/scrape.module';
 import { RedisModule } from './modules/redis/redis.module';
 import { CacheModule } from './modules/cache/cache.module';
 import { HealthModule } from './modules/health/health.module';
+import { DecksModule } from './modules/decks/decks.module';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { HealthModule } from './modules/health/health.module';
     AuthModule,
     CardsModule,
     ScrapeModule,
+    DecksModule,
     TypeOrmModule.forRoot({
       type: 'postgres',
       host: process.env.DB_HOST || 'localhost',

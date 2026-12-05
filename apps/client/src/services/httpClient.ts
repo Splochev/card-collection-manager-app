@@ -16,6 +16,11 @@ export interface IHttpClient {
     data?: unknown,
     config?: AxiosRequestConfig
   ): Promise<{ data: T }>;
+  patch<T>(
+    url: string,
+    data?: unknown,
+    config?: AxiosRequestConfig
+  ): Promise<{ data: T }>;
   delete<T>(url: string, config?: AxiosRequestConfig): Promise<{ data: T }>;
 }
 
@@ -55,6 +60,14 @@ export class AxiosHttpClient implements IHttpClient {
     config?: AxiosRequestConfig
   ): Promise<{ data: T }> {
     return this.axiosInstance.put<T>(url, data, config);
+  }
+
+  async patch<T>(
+    url: string,
+    data?: unknown,
+    config?: AxiosRequestConfig
+  ): Promise<{ data: T }> {
+    return this.axiosInstance.patch<T>(url, data, config);
   }
 
   async delete<T>(

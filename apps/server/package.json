@@ -78,7 +78,7 @@
       "serve:dev": {
         "executor": "nx:run-commands",
         "options": {
-          "command": "nodemon --watch src --ext ts --exec \"ts-node --project tsconfig.app.json src/main.ts\"",
+          "command": "nodemon",
           "cwd": "apps/server"
         }
       }
@@ -97,6 +97,6 @@
     "nodemon": "^3.1.0"
   },
   "scripts": {
-    "start:dev": "nodemon --watch src --ext ts --exec \"ts-node --project tsconfig.app.json src/main.ts\""
+    "start:dev": "nodemon"
   }
 }

@@ -1,0 +1,6 @@
+{
+  "watch": ["src", "../../libs/shared/src"],
+  "ext": "ts",
+  "delay": 1000,
+  "exec": "tsc --build ../../libs/shared/tsconfig.lib.json && ts-node --project tsconfig.app.json src/main.ts"
+}

@@ -9,6 +9,7 @@ import {
 import CardSearchIcon from '../icons/CardSearchIcon';
 import CollectionIcon from '../icons/CollectionIcon';
 import FavoriteIcon from '../icons/FavoriteIcon';
+import DeckIcon from '../icons/DeckIcon';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { BREAKPOINTS } from '../../constants';
 import BottomNavigation from '../organisms/layout/BottomNavigation';
@@ -50,6 +51,14 @@ export const PAGES: readonly PageConfig[] = [
     component: lazy(() => import('../pages/Wishlist')),
     searchLabel: 'Find cards in wishlist by card name, set number or set name',
     icon: FavoriteIcon,
+  },
+  {
+    label: 'Decks',
+    path: '/decks',
+    param: 'deckId',
+    component: lazy(() => import('../pages/Decks')),
+    searchLabel: 'Find cards in deck by card name',
+    icon: DeckIcon,
   },
 ] as const;
 

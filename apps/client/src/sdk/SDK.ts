@@ -1,4 +1,5 @@
 import CardsManager from './CardsManager';
+import DecksManager from './DecksManager';
 import {
   type IHttpClient,
   createHttpClient,
@@ -51,6 +52,8 @@ export default class SDK {
 
   public cardsManager: CardsManager;
 
+  public decksManager: DecksManager;
+
   public readonly systemUrl: string;
 
   private readonly storage: IStorage;
@@ -62,6 +65,7 @@ export default class SDK {
     this.storage = deps?.storage ?? storageService;
     this.httpClient = deps?.httpClient ?? createHttpClient(systemUrl);
     this.cardsManager = new CardsManager(this);
+    this.decksManager = new DecksManager(this);
   }
 
   /**
