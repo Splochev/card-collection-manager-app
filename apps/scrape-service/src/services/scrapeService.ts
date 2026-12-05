@@ -1,4 +1,3 @@
-import puppeteer, { Browser } from 'puppeteer';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as cheerio from 'cheerio';
@@ -254,13 +253,134 @@ export async function saveCards(
   }
 }
 
+/**
+ * Returns the wiki's own spelling of a page title, matched case-insensitively.
+ * Falls back to the given name when the wiki has no exact match.
+ */
+async function resolveWikiTitle(name: string): Promise<string> {
+  try {
+    const { data } = await axios.get<[string, string[]]>(
+      'https://yugioh.fandom.com/api.php',
+      {
+        params: {
+          action: 'opensearch',
+          search: name,
+          limit: 10,
+          namespace: 0,
+          format: 'json',
+        },
+        headers: { 'User-Agent': 'card-collection-manager/1.0' },
+        timeout: 30000,
+      },
+    );
+    const wanted = name.trim().toLowerCase();
+    return data[1]?.find((title) => title.toLowerCase() === wanted) ?? name;
+  } catch {
+    return name;
+  }
+}
+
+/**
+ * Loads a wiki page's rendered HTML through the MediaWiki API.
+ * Fandom serves a Cloudflare challenge to headless browsers on the normal
+ * page URL, but the API returns the same content without it.
+ */
+async function fetchWikiPageHtml(pageTitle: string): Promise<string> {
+  const { data } = await axios.get<{
+    parse?: { text: string };
+    error?: { code: string; info: string };
+  }>('https://yugioh.fandom.com/api.php', {
+    params: {
+      action: 'parse',
+      page: pageTitle,
+      prop: 'text',
+      redirects: 1,
+      format: 'json',
+      formatversion: 2,
+    },
+    headers: { 'User-Agent': 'card-collection-manager/1.0' },
+    timeout: 60000,
+  });
+
+  if (data.error || !data.parse) {
+    throw new Error(
+      `Wiki page "${pageTitle}" could not be loaded: ${data.error?.info ?? 'empty response'}`,
+    );
+  }
+  return data.parse.text;
+}
+
+/**
+ * Reads every English card list table on a set page. Large sets (e.g.
+ * Speed Duel boxes) split their cards over several tables, one per section.
+ */
+function parseCardTables(
+  pageHtml: string,
+  collectionName: string,
+): Record<string, string>[] {
+  const $ = cheerio.load(pageHtml);
+  const rows: Record<string, string>[] = [];
+  const seenCardNumbers = new Set<string>();
+
+  // Sets printed in several languages have one tab per language; the first
+  // (current) tab is English. Pages without tabs keep all their tables.
+  const tables = $('table.sortable').filter((_, table) => {
+    const tab = $(table).closest('.wds-tab__content');
+    return tab.length === 0 || tab.hasClass('wds-is-current');
+  });
+
+  tables.each((_, table) => {
+    const headers: string[] = [];
+
+    $(table)
+      .find('tr')
+      .each((rowIdx, row) => {
+        const rowData = $(row)
+          .find('th, td')
+          .map((_, cell) => $(cell).text().trim())
+          .get();
+
+        if (rowIdx === 0) {
+          headers.push(...rowData);
+          const index = headers.findIndex((h) =>
+            ['card number', 'set number'].includes(h.toLowerCase()),
+          );
+          if (index !== -1) headers[index] = 'Card Number';
+          return;
+        }
+
+        // Not a card list (no card number column): skip the table.
+        if (!headers.includes('Card Number')) return;
+
+        const rowObject: Record<string, string> = {
+          'Collection Name': collectionName,
+        };
+        rowData.forEach((val, i) => {
+          val = val.replace(/"/g, '').trim();
+          val = val.replace(/\s*\(.*?\)\s*/g, '').trim();
+          rowObject[headers[i] || `col${i}`] = val;
+        });
+
+        const cardNumber = rowObject['Card Number'];
+        if (cardNumber && seenCardNumbers.has(cardNumber)) return;
+        if (cardNumber) seenCardNumbers.add(cardNumber);
+        rows.push(rowObject);
+      });
+  });
+
+  return rows;
+}
+
 export async function scrapeCardCollection(
   collectionName: string,
   failedExtractions: Set<string>,
 ) {
   // Sanitize inputs
   const sanitizedCollectionName = sanitizeCollectionName(collectionName);
-  const urlCollectionName = sanitizedCollectionName.replace(/ /g, '_');
+  // Wiki titles are case-sensitive; the typed name may not be
+  // (e.g. "SPEED DUEL GX: DUELISTS OF SHADOWS").
+  collectionName = await resolveWikiTitle(sanitizedCollectionName);
+  const urlCollectionName = collectionName.replace(/ /g, '_');
   const url = `https://yugioh.fandom.com/wiki/${urlCollectionName}`;
 
   // Validate URL before using it
@@ -272,69 +392,14 @@ export async function scrapeCardCollection(
   }
 
   failedExtractions.add(url);
-  const browser = await puppeteer.launch();
-  const page = await browser.newPage();
 
-  await page.goto(url, { waitUntil: 'networkidle0', timeout: 180000 });
+  const pageHtml = await fetchWikiPageHtml(urlCollectionName);
+  const rows = parseCardTables(pageHtml, collectionName);
 
-  const tableHtml = await page.evaluate(() => {
-    //@ts-ignore
-    const table = document.querySelector('table.sortable');
-    return table ? table.outerHTML : null;
-  });
-
-  if (!tableHtml) {
-    console.error(`No table found on the page for ${collectionName}.`);
-    await browser.close();
+  if (!rows.length) {
+    console.error(`No card table found on the page for ${collectionName}.`);
     return;
   }
-
-  const $c = cheerio.load(tableHtml);
-
-  const headers: string[] = [];
-  const rows: Record<string, string>[] = [];
-
-  $c('tr').each((rowIdx, row) => {
-    const cells = $c(row).find('th, td');
-    const rowData: string[] = [];
-
-    cells.each((cellIdx, cell) => {
-      rowData.push($c(cell).text().trim());
-    });
-
-    if (rowIdx === 0) {
-      headers.push(...rowData);
-      const index = headers.findIndex((h) => {
-        const lowerCaseHeader = h.toLowerCase();
-        return (
-          lowerCaseHeader === 'card number' || lowerCaseHeader === 'set number'
-        );
-      });
-
-      if (index !== -1) {
-        headers[index] = 'Card Number';
-      } else {
-        throw new Error(
-          `Expected header "Card Number" or "Set Number" not found in ${collectionName}`,
-        );
-      }
-
-      headers.push('Collection Name');
-    } else {
-      const rowObject: Record<string, string> = {
-        'Collection Name': collectionName,
-      };
-      rowData.forEach((val, i) => {
-        val = val.replace(/"/g, '').trim();
-        val = val.replace(/\s*\(.*?\)\s*/g, '').trim();
-
-        rowObject[headers[i] || `col${i}`] = val;
-      });
-      rows.push(rowObject);
-    }
-  });
-
-  await browser.close();
 
   await saveCards(collectionName, rows as unknown as ScrapeCardDto[]);
 
@@ -382,233 +447,69 @@ export async function scrapeCards(collectionNames: string[]): Promise<void> {
       `../../../../src/logs/scrape.status.json`,
     );
 
-    fs.writeFileSync(seedFilePath, JSON.stringify(failedExtractions, null, 2));
+    fs.writeFileSync(
+      seedFilePath,
+      JSON.stringify([...failedExtractions], null, 2),
+    );
     console.log('Scrape completed...');
   }
 }
-
-export async function getMarketplaceUrl(
-  cardSetCode: string,
-  browser?: Browser,
-): Promise<string> {
-  const shouldCloseBrowser = !browser;
-  let page;
-
-  try {
-    // Sanitize card set code
-    const sanitizedCardSetCode = sanitizeCardSetCode(cardSetCode);
-
-    const editionRepo = AppDataSource.getRepository(CardEditions);
-    const cardEdition = (
-      await editionRepo.find({ where: { cardNumber: sanitizedCardSetCode } })
-    )[0];
-
-    if (cardEdition?.marketURL) {
-      return cardEdition.marketURL;
-    }
-
-    const url = `https://www.cardmarket.com/en/YuGiOh`;
-
-    // Validate URL before using it
-    validateUrl(url, 'cardmarket.com');
-
-    // Use provided browser or create new one
-    if (!browser) {
-      browser = await puppeteer.launch({
-        headless: true,
-        args: ['--no-sandbox', '--disable-setuid-sandbox'],
-      });
-    }
-
-    page = await browser.newPage();
-
-    // Set a timeout for the entire page to prevent hanging
-    page.setDefaultTimeout(30000);
-    page.setDefaultNavigationTimeout(30000);
-
-    await page.setUserAgent(
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    );
-
-    await page.goto(url, {
-      waitUntil: 'domcontentloaded',
-      timeout: 30000,
-    });
-
-    // Increased delay to ensure page is fully stable
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-
-    await page.waitForSelector('#ProductSearchInput', {
-      visible: true,
-      timeout: 20000,
-    });
-
-    await page.type('#ProductSearchInput', sanitizedCardSetCode, {
-      delay: 50, // Add delay between keystrokes to prevent issues
-    });
-
-    // Increased delay before clicking/submitting
-    await new Promise((resolve) => setTimeout(resolve, 500));
-
-    const searchButton = await page.$('#search-btn');
-    if (searchButton) {
-      await Promise.all([
-        page.waitForNavigation({
-          waitUntil: 'domcontentloaded',
-          timeout: 30000,
-        }),
-        searchButton.click(),
-      ]);
-    } else {
-      await Promise.all([
-        page.waitForNavigation({
-          waitUntil: 'domcontentloaded',
-          timeout: 30000,
-        }),
-        page.keyboard.press('Enter'),
-      ]);
-    }
-
-    const currentUrl = page.url();
-    const parsedURL = currentUrl + `?language=1&minCondition=4`;
-    await editionRepo.update(
-      { cardNumber: sanitizedCardSetCode },
-      { marketURL: parsedURL },
-    );
-
-    return parsedURL;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error(
-      `Error getting marketplace URL for ${cardSetCode}:`,
-      errorMessage,
-    );
-    throw new Error(`Card not found: ${errorMessage}`);
-  } finally {
-    // Always close the page if it was created
-    if (page) {
-      try {
-        await page.close();
-      } catch {
-        // Ignore errors when closing page
-      }
-    }
-
-    if (shouldCloseBrowser && browser) {
-      try {
-        await browser.close();
-      } catch {
-        // Ignore errors when closing browser
-      }
-    }
-  }
+/**
+ * Builds the Cardmarket link for a card printing: a search for its set code,
+ * which shows that exact printing. Cardmarket blocks automated browsers
+ * (Cloudflare challenge), so the link is built instead of scraped; it opens
+ * fine in the user's own browser.
+ */
+export function buildMarketplaceUrl(cardSetCode: string): string {
+  const url = new URL('https://www.cardmarket.com/en/YuGiOh/Products/Search');
+  url.searchParams.set('searchString', sanitizeCardSetCode(cardSetCode));
+  return url.toString();
 }
 
+export async function getMarketplaceUrl(cardSetCode: string): Promise<string> {
+  const sanitizedCardSetCode = sanitizeCardSetCode(cardSetCode);
+  const editionRepo = AppDataSource.getRepository(CardEditions);
+  const cardEdition = await editionRepo.findOne({
+    where: { cardNumber: sanitizedCardSetCode },
+  });
+
+  if (cardEdition?.marketURL) {
+    return cardEdition.marketURL;
+  }
+
+  const url = buildMarketplaceUrl(sanitizedCardSetCode);
+  await editionRepo.update(
+    { cardNumber: sanitizedCardSetCode },
+    { marketURL: url },
+  );
+  return url;
+}
+
+/** Fills in the Cardmarket link for every card printing that has none. */
 export async function migrateMarketURLs(): Promise<void> {
   const editionRepo = AppDataSource.getRepository(CardEditions);
-  const allCardEditions = await editionRepo.find({
+  const editions = await editionRepo.find({
     where: { marketURL: IsNull() },
   });
 
-  console.log(`Processing ${allCardEditions.length} card editions...`);
+  console.log(`Processing ${editions.length} card editions...`);
 
-  // Launch a single browser instance for all operations
-  const browser = await puppeteer.launch({
-    headless: true,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage', // Overcome limited resource problems
-      '--disable-accelerated-2d-canvas',
-      '--disable-gpu',
-    ],
-  });
-
-  try {
-    const skips: string[] = [];
-    // Optimized batch size for stability
-    const BATCH_SIZE = 3; // Process 3 cards concurrently (balanced speed/stability)
-    const MAX_RETRIES = 2; // Reduced retries to fail faster
-    const editionsToProcess = allCardEditions.filter(
-      (edition) =>
-        !edition.marketURL &&
-        edition.cardNumber &&
-        !skips.includes(edition.cardNumber.split('-')[0]),
-    );
-
-    let successCount = 0;
-    let failureCount = 0;
-    const failedCards: string[] = [];
-
-    for (let i = 0; i < editionsToProcess.length; i += BATCH_SIZE) {
-      const batch = editionsToProcess.slice(i, i + BATCH_SIZE);
-      console.log(
-        `Processing batch ${Math.floor(i / BATCH_SIZE) + 1}/${Math.ceil(editionsToProcess.length / BATCH_SIZE)} (${i + 1}-${Math.min(i + BATCH_SIZE, editionsToProcess.length)} of ${editionsToProcess.length}) | Success: ${successCount} | Failed: ${failureCount}`,
+  let updated = 0;
+  for (const edition of editions) {
+    if (!edition.cardNumber) continue;
+    try {
+      await editionRepo.update(
+        { id: edition.id },
+        { marketURL: buildMarketplaceUrl(edition.cardNumber) },
       );
-
-      // Process batch concurrently with retry logic
-      const results = await Promise.allSettled(
-        batch.map(async (edition) => {
-          let lastError: unknown;
-
-          // Retry logic for failed requests
-          for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-            try {
-              await getMarketplaceUrl(edition.cardNumber, browser);
-              console.log(`✓ Updated market URL for ${edition.cardNumber}`);
-              return { success: true, cardNumber: edition.cardNumber };
-            } catch (error) {
-              lastError = error;
-
-              if (attempt < MAX_RETRIES) {
-                console.log(
-                  `⚠ Retry ${attempt}/${MAX_RETRIES} for ${edition.cardNumber}...`,
-                );
-                // Wait before retrying with longer backoff
-                await new Promise((resolve) =>
-                  setTimeout(resolve, 2000 * attempt),
-                );
-              }
-            }
-          }
-
-          // All retries failed
-          const errorMessage =
-            lastError instanceof Error ? lastError.message : String(lastError);
-          console.error(
-            `✗ Failed to update market URL for ${edition.cardNumber} after ${MAX_RETRIES} attempts:`,
-            errorMessage,
-          );
-          failedCards.push(edition.cardNumber);
-          return { success: false, cardNumber: edition.cardNumber };
-        }),
-      );
-
-      // Count successes and failures
-      results.forEach((result) => {
-        if (result.status === 'fulfilled' && result.value.success) {
-          successCount++;
-        } else {
-          failureCount++;
-        }
-      });
-
-      // Longer delay between batches to prevent rate limiting and allow browser to recover
-      if (i + BATCH_SIZE < editionsToProcess.length) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-      }
+      updated++;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`✗ Market URL for ${edition.cardNumber}: ${message}`);
     }
-
-    console.log(
-      `\n=== Migration completed! ===\nTotal: ${editionsToProcess.length} | Success: ${successCount} | Failed: ${failureCount}`,
-    );
-
-    if (failedCards.length > 0) {
-      console.log(
-        `\nFailed cards (${failedCards.length}): ${failedCards.slice(0, 20).join(', ')}${failedCards.length > 20 ? '...' : ''}`,
-      );
-    }
-  } finally {
-    await browser.close();
   }
+
+  console.log(
+    `=== Migration completed! === Updated: ${updated} of ${editions.length}`,
+  );
 }
