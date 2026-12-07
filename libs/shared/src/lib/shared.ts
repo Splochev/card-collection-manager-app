@@ -16,3 +16,9 @@ export type {
   IDeckImportResult,
   ICardSearchResult,
 } from './interfaces/deck';
+export type {
+  IDeckInsight,
+  IDeckInsightKeyCard,
+  IDeckInsightCombo,
+  IDeckInsightInteraction,
+} from './interfaces/deck-insight';

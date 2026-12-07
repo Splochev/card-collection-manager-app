@@ -26,6 +26,7 @@ import { useConfirm } from '../../../hooks/useConfirm';
 import { t } from '../../../constants';
 import { CARD_IMG_PLACEHOLDER, errorMessage } from './deckUtils';
 import DeckPrintCover from './DeckPrintCover';
+import DeckPrintInsight from './DeckPrintInsight';
 
 const SAVE_DELAY_MS = 800;
 
@@ -497,6 +498,7 @@ const DeckTranslationView = ({ deck, cards, onDeckChange }: Props) => {
       {createPortal(
         <div id="deck-print-area">
           <DeckPrintCover deck={deck} />
+          <DeckPrintInsight deck={deck} />
           <div className="print-cards">
             {deck.cards.map((card) => (
               <div className="print-card" key={card.cardId}>

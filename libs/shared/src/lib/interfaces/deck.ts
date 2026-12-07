@@ -1,3 +1,5 @@
+import type { IDeckInsight } from './deck-insight';
+
 export interface IDeckSummary {
   id: number;
   name: string;
@@ -29,6 +31,13 @@ export interface IDeck {
   id: number;
   name: string;
   cards: IDeckCard[];
+  /** AI analysis of the deck, or null if it was never generated. */
+  insight: IDeckInsight | null;
+  insightGeneratedAt: string | null;
+  /** True when cards were added, removed or changed after the analysis. */
+  insightIsStale: boolean;
+  /** The player's extra instructions for the last analysis, if any. */
+  insightInstructions: string | null;
 }
 
 export interface IDeckImportResult {

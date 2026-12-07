@@ -9,6 +9,14 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { IDeckInsight } from '@card-collection-manager-app/shared';
+import { CARD_TERMS } from './card-terms';
+import {
+  buildDeckInsightMessage,
+  DECK_INSIGHT_SCHEMA,
+  DECK_INSIGHT_SYSTEM_PROMPT,
+  type CardForInsight,
+} from './deck-insight.prompt';
 
 export interface CardToTranslate {
   cardId: number;
@@ -43,17 +51,7 @@ Rules:
 - Normal Pendulum monsters: translate the Pendulum effect; in place of the monster text (it is only flavor text) write "Normal чудовище – няма ефект."
 
 Terms (use these exactly):
-- Card kinds stay in English: Spell, Trap, Spell/Trap, Quick-Play Spell, Continuous Spell/Trap, Equip Spell, Field Spell, Ritual Spell, Counter Trap. "Spell Card" = Spell карта; "Trap Card" = Trap карта.
-- target = избери (за цел); "target 1 monster" = "избери 1 чудовище"; later "that target" = "избраната карта" / "избраното чудовище".
-- banish = отстрани от игра; "banished" = отстранена от игра.
-- Set (a monster) = постави с лицето надолу в защитна позиция; Set (a Spell/Trap) = постави с лицето надолу; "Set card" = поставена карта (с лицето надолу).
-- Normal Summon = Normal призоваване; Special Summon = Special призоваване; Tribute Summon = Tribute призоваване; Tribute = жертвай (Tribute); Flip Summon = Flip призоваване; FLIP: = FLIP:;
-- Fusion / Synchro / Xyz / Link / Ritual / Pendulum Summon = Fusion / Synchro / Xyz / Link / Ritual / Pendulum призоваване; material = материал; detach = откачи (Xyz материал).
-- Graveyard / GY = Гробище (GY); hand = ръка; Deck = тесте; Extra Deck = Extra Deck; field = поле; Monster Zone = зона за чудовища; Spell & Trap Zone = зона за Spell/Trap; Field Zone = Field зона.
-- Monster = чудовище; Effect Monster = ефектно чудовище; Token = Token.
-- destroy = унищожи; negate = неутрализирай (negate); activate = активирай; send to the GY = изпрати в Гробището; add to your hand = добави в ръката си; draw = изтегли; discard = изхвърли от ръката; shuffle = разбъркай; excavate = обърни от горната част на тестето; reveal = покажи.
-- battle damage = бойни щети; Life Points / LP = LP; Battle Phase = Battle фаза; Main Phase = Main фаза; End Phase = End фаза; Standby Phase = Standby фаза; Draw Phase = Draw фаза; Damage Step = Damage Step.
-- Quick Effect = Quick ефект; once per turn = веднъж на ход; "You can only use this effect of "X" once per turn" = "Можеш да използваш този ефект на "X" само веднъж на ход"; face-up = с лицето нагоре; face-down = с лицето надолу; Attack Position = атакуваща позиция; Defense Position = защитна позиция; control = контролираш; opponent = противникът; counter = брояч; Level = Ниво; Rank = Rank; ATK/DEF = ATK/DEF.
+${CARD_TERMS}
 
 Example:
 English: Cannot be Normal Summoned/Set. Must be Special Summoned (from your hand) by banishing 1 "Vampire Lord" you control, and cannot be Special Summoned by other ways. Once per turn: You can discard 1 Zombie-Type monster to the Graveyard, then target 1 Zombie-Type monster in your Graveyard with a Level less than the discarded Zombie-Type monster's; Special Summon that target.
@@ -84,12 +82,24 @@ type TranslationResult = { translations: { cardId: number; text: string }[] };
 
 type Provider = 'api' | 'claude-code';
 
+/** One structured-output request to Claude. */
+interface AiTask {
+  /** Used in error messages, e.g. "translation". */
+  label: string;
+  system: string;
+  userMessage: string;
+  schema: Record<string, unknown>;
+  effort: 'medium' | 'high';
+  maxTokens: number;
+}
+
 /** Parallel `claude` processes; each one is a full CLI instance. */
 const CLAUDE_CODE_CONCURRENCY = 3;
-const CLAUDE_CODE_TIMEOUT_MS = 5 * 60 * 1000;
+const CLAUDE_CODE_TIMEOUT_MS = 8 * 60 * 1000;
 
 /**
- * Translates Yu-Gi-Oh! card text to Bulgarian with Claude.
+ * Calls Claude for the deck features: card translation and deck analysis,
+ * both in Bulgarian.
  *
  * Two providers:
  * - `api`: the Anthropic API. Credentials come from ANTHROPIC_API_KEY or an
@@ -119,7 +129,7 @@ export class TranslationService {
       } catch (error) {
         this.logger.error('Could not create Anthropic client', error);
         throw new ServiceUnavailableException(
-          'AI translation is not configured (set ANTHROPIC_API_KEY on the server)',
+          'AI is not configured (set ANTHROPIC_API_KEY on the server)',
         );
       }
     }
@@ -149,6 +159,52 @@ export class TranslationService {
     return translations;
   }
 
+  /**
+   * Analyzes a whole deck: strategy, combos, card interactions, weaknesses
+   * and tips, in Bulgarian.
+   */
+  async analyzeDeck(
+    deckName: string,
+    cards: CardForInsight[],
+    instructions: string | null = null,
+  ): Promise<IDeckInsight> {
+    const insight = await this.run<IDeckInsight>(
+      {
+        label: 'deck analysis',
+        system: DECK_INSIGHT_SYSTEM_PROMPT,
+        userMessage: buildDeckInsightMessage(deckName, cards, instructions),
+        schema: DECK_INSIGHT_SCHEMA,
+        effort: 'high',
+        maxTokens: 32000,
+      },
+      this.provider,
+    );
+
+    // Card references must match deck cards, so the page can show them.
+    const byName = new Map(
+      cards.map((card) => [card.name.toLowerCase(), card.name] as const),
+    );
+    const known = (names: string[]) =>
+      names
+        .map((name) => byName.get(name.replace(/^"|"$/g, '').toLowerCase()))
+        .filter((name): name is string => !!name);
+
+    return {
+      ...insight,
+      keyCards: insight.keyCards.filter((card) =>
+        byName.has(card.name.toLowerCase()),
+      ),
+      combos: insight.combos.map((combo) => ({
+        ...combo,
+        cards: known(combo.cards),
+      })),
+      interactions: insight.interactions.map((item) => ({
+        ...item,
+        cards: known(item.cards),
+      })),
+    };
+  }
+
   private async translateBatch(
     cards: CardToTranslate[],
     provider: Provider,
@@ -161,12 +217,18 @@ export class TranslationService {
       pendulumEffect: card.pend_desc || undefined,
       monsterText: card.pend_desc ? card.monster_desc || undefined : undefined,
     }));
-    const userMessage = `Translate these cards:\n\n${JSON.stringify(input, null, 2)}`;
 
-    const parsed =
-      provider === 'claude-code'
-        ? await this.translateWithClaudeCode(userMessage)
-        : await this.translateWithApi(userMessage);
+    const parsed = await this.run<TranslationResult>(
+      {
+        label: 'translation',
+        system: SYSTEM_PROMPT,
+        userMessage: `Translate these cards:\n\n${JSON.stringify(input, null, 2)}`,
+        schema: OUTPUT_SCHEMA,
+        effort: 'medium',
+        maxTokens: 16000,
+      },
+      provider,
+    );
 
     const knownIds = new Set(cards.map((card) => card.cardId));
     const result = new Map<number, string>();
@@ -176,61 +238,68 @@ export class TranslationService {
     return result;
   }
 
-  private async translateWithApi(
-    userMessage: string,
-  ): Promise<TranslationResult> {
+  private run<T>(task: AiTask, provider: Provider): Promise<T> {
+    return provider === 'claude-code'
+      ? this.runWithClaudeCode<T>(task)
+      : this.runWithApi<T>(task);
+  }
+
+  private async runWithApi<T>(task: AiTask): Promise<T> {
     let response: Anthropic.Beta.BetaMessage;
     try {
-      response = await this.getClient().beta.messages.create({
-        model: MODEL,
-        max_tokens: 16000,
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
-        system: SYSTEM_PROMPT,
-        output_config: {
-          effort: 'medium',
-          format: { type: 'json_schema', schema: OUTPUT_SCHEMA },
-        },
-        messages: [{ role: 'user', content: userMessage }],
-      });
+      // Streaming, so long answers are not cut off by HTTP timeouts.
+      response = await this.getClient()
+        .beta.messages.stream({
+          model: MODEL,
+          max_tokens: task.maxTokens,
+          betas: ['server-side-fallback-2026-07-01'],
+          fallbacks: 'default',
+          system: task.system,
+          output_config: {
+            effort: task.effort,
+            format: { type: 'json_schema', schema: task.schema },
+          },
+          messages: [{ role: 'user', content: task.userMessage }],
+        })
+        .finalMessage();
     } catch (error) {
       if (error instanceof Anthropic.AuthenticationError) {
         throw new ServiceUnavailableException(
-          'AI translation is not configured (invalid Anthropic credentials)',
+          'AI is not configured (invalid Anthropic credentials)',
         );
       }
       if (error instanceof Anthropic.RateLimitError) {
         throw new BadGatewayException(
-          'AI translation is rate limited, try again in a minute',
+          `AI ${task.label} is rate limited, try again in a minute`,
         );
       }
       if (error instanceof Anthropic.APIError) {
         this.logger.error(`Anthropic API error ${error.status}`, error.message);
-        throw new BadGatewayException('AI translation failed');
+        throw new BadGatewayException(`AI ${task.label} failed`);
       }
       if (error instanceof Error && /credentials|api key/i.test(error.message)) {
         throw new ServiceUnavailableException(
-          'AI translation is not configured (set ANTHROPIC_API_KEY on the server, or unset it to use Claude Code)',
+          'AI is not configured (set ANTHROPIC_API_KEY on the server, or unset it to use Claude Code)',
         );
       }
       throw error;
     }
 
     if (response.stop_reason === 'refusal') {
-      this.logger.warn('Translation request was refused', response.stop_details);
-      throw new BadGatewayException('AI translation was declined');
+      this.logger.warn(`AI ${task.label} was refused`, response.stop_details);
+      throw new BadGatewayException(`AI ${task.label} was declined`);
     }
     if (response.stop_reason === 'max_tokens') {
-      throw new BadGatewayException('AI translation was cut off, try again');
+      throw new BadGatewayException(`AI ${task.label} was cut off, try again`);
     }
 
     const textBlock = response.content.find(
       (block): block is Anthropic.Beta.BetaTextBlock => block.type === 'text',
     );
     if (!textBlock) {
-      throw new BadGatewayException('AI translation returned no text');
+      throw new BadGatewayException(`AI ${task.label} returned no text`);
     }
-    return JSON.parse(textBlock.text) as TranslationResult;
+    return JSON.parse(textBlock.text) as T;
   }
 
   /**
@@ -238,25 +307,23 @@ export class TranslationService {
    * hooks, slash commands and session history are all turned off: the CLI
    * is only used as a model call with the user's Claude Code login.
    */
-  private async translateWithClaudeCode(
-    userMessage: string,
-  ): Promise<TranslationResult> {
+  private async runWithClaudeCode<T>(task: AiTask): Promise<T> {
     // Empty working directory, so no project CLAUDE.md or settings are loaded.
-    const workDir = await mkdtemp(join(tmpdir(), 'card-translate-'));
+    const workDir = await mkdtemp(join(tmpdir(), 'card-ai-'));
     try {
       const systemPromptFile = join(workDir, 'system-prompt.md');
-      await writeFile(systemPromptFile, SYSTEM_PROMPT, 'utf8');
+      await writeFile(systemPromptFile, task.system, 'utf8');
 
       const args = [
         '-p',
         '--model',
         process.env.CLAUDE_CODE_MODEL || 'opus',
         '--effort',
-        'medium',
+        task.effort,
         '--output-format',
         'json',
         '--json-schema',
-        JSON.stringify(OUTPUT_SCHEMA),
+        JSON.stringify(task.schema),
         '--system-prompt-file',
         systemPromptFile,
         '--tools',
@@ -273,7 +340,7 @@ export class TranslationService {
       const stdout = await runProcess(
         process.env.CLAUDE_CODE_PATH || 'claude',
         args,
-        userMessage,
+        task.userMessage,
         workDir,
       );
 
@@ -281,7 +348,7 @@ export class TranslationService {
         is_error?: boolean;
         subtype?: string;
         result?: string;
-        structured_output?: TranslationResult;
+        structured_output?: T;
       };
       try {
         output = JSON.parse(stdout);
@@ -292,13 +359,13 @@ export class TranslationService {
 
       if (output.is_error || !output.structured_output) {
         const detail = output.result || output.subtype || 'no result';
-        this.logger.error(`Claude Code translation failed: ${detail}`);
+        this.logger.error(`Claude Code ${task.label} failed: ${detail}`);
         if (/log ?in|auth|credential|sign/i.test(detail)) {
           throw new ServiceUnavailableException(
             'Claude Code is not signed in. Run `claude` and use /login, or set ANTHROPIC_API_KEY.',
           );
         }
-        throw new BadGatewayException(`AI translation failed: ${detail}`);
+        throw new BadGatewayException(`AI ${task.label} failed: ${detail}`);
       }
       return output.structured_output;
     } finally {
@@ -334,7 +401,7 @@ function runProcess(
 
     const timer = setTimeout(() => {
       child.kill();
-      reject(new BadGatewayException('Claude Code took too long to translate'));
+      reject(new BadGatewayException('Claude Code took too long to answer'));
     }, CLAUDE_CODE_TIMEOUT_MS);
 
     child.on('error', (error: NodeJS.ErrnoException) => {

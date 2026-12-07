@@ -107,6 +107,20 @@ export default class DecksManager {
     return data;
   }
 
+  /**
+   * Asks the AI for a strategy analysis of the deck (game plan, combos,
+   * card interactions, tips) and returns the deck with it.
+   */
+  async generateInsight(deckId: number, instructions?: string): Promise<IDeck> {
+    const { data } = await this.httpClient.post<IDeck>(
+      `${this.url}/${deckId}/insight`,
+      { instructions },
+      // The analysis thinks about the whole deck and can take a few minutes.
+      { timeout: 8 * 60 * 1000 },
+    );
+    return data;
+  }
+
   /** Saves the user's own translation of a card (empty text deletes it). */
   async saveTranslation(cardId: number, text: string): Promise<void> {
     await this.httpClient.put(`${this.url}/translations/${cardId}`, { text });

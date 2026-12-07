@@ -16,16 +16,20 @@ import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import StyleIcon from '@mui/icons-material/Style';
 import TranslateIcon from '@mui/icons-material/Translate';
+import PsychologyIcon from '@mui/icons-material/Psychology';
 import { toast } from 'react-toastify';
 import type { IDeck, IDeckCard } from '@card-collection-manager-app/shared';
 import { useDecksManager } from '../../../contexts/SDKContext';
 import { t } from '../../../constants';
 import DeckTranslationView from './DeckTranslationView';
+import DeckInsightView from './DeckInsightView';
 import DeckAddCardsDialog from './DeckAddCardsDialog';
 import DeckCardsBoard from './DeckCardsBoard';
 import { deckToText, errorMessage, totalCount } from './deckUtils';
 
-type Mode = 'deck' | 'translate';
+type Mode = 'deck' | 'translate' | 'insight';
+
+const MODES: Mode[] = ['deck', 'translate', 'insight'];
 
 const STYLES = {
   container: {
@@ -73,8 +77,8 @@ const DeckDetail = ({ deckId }: { deckId: number }) => {
   const decksManager = useDecksManager();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const mode: Mode =
-    searchParams.get('mode') === 'translate' ? 'translate' : 'deck';
+  const modeParam = searchParams.get('mode') as Mode | null;
+  const mode: Mode = modeParam && MODES.includes(modeParam) ? modeParam : 'deck';
   const filter = (searchParams.get('filter') || '').toLowerCase();
 
   const [deck, setDeck] = useState<IDeck | null>(null);
@@ -100,7 +104,7 @@ const DeckDetail = ({ deckId }: { deckId: number }) => {
   const setMode = (next: Mode | null) => {
     if (!next) return;
     const params = new URLSearchParams(searchParams);
-    if (next === 'translate') params.set('mode', 'translate');
+    if (next !== 'deck') params.set('mode', next);
     else params.delete('mode');
     setSearchParams(params, { replace: true });
   };
@@ -207,6 +211,10 @@ const DeckDetail = ({ deckId }: { deckId: number }) => {
               <TranslateIcon fontSize="small" sx={{ mr: 0.5 }} />
               Translate
             </ToggleButton>
+            <ToggleButton value="insight">
+              <PsychologyIcon fontSize="small" sx={{ mr: 0.5 }} />
+              Insight
+            </ToggleButton>
           </ToggleButtonGroup>
 
           {mode === 'deck' && (
@@ -268,6 +276,8 @@ const DeckDetail = ({ deckId }: { deckId: number }) => {
             </Typography>
           )}
         </Box>
+      ) : mode === 'insight' ? (
+        <DeckInsightView deck={deck} onDeckChange={setDeck} />
       ) : (
         <DeckTranslationView
           deck={deck}

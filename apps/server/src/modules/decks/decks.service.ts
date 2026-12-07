@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type {
@@ -14,6 +18,7 @@ import { CardTranslation } from '../../database/entities/card-translation.entity
 import { CardEntity } from '../../database/entities/card.entity';
 import { CardEditions } from '../../database/entities/card-editions.entity';
 import { TranslationService } from '../translation/translation.service';
+import type { CardForInsight } from '../translation/deck-insight.prompt';
 import { DeckImportItemDto } from './dto/deck.dto';
 
 const LANGUAGE = 'bg';
@@ -29,6 +34,20 @@ const NORMAL_MONSTER_TEXT =
 function isNormalMonster(card: { frameType: string | null }): boolean {
   return (card.frameType || '').toLowerCase() === 'normal';
 }
+
+/** Fusion, Synchro, Xyz and Link monsters (Pendulum ones too) live in the Extra Deck. */
+function isExtraDeckFrame(frameType: string | null): boolean {
+  return /^(fusion|synchro|xyz|link)/i.test(frameType || '');
+}
+
+/** Identifies the deck's cards and counts, to tell when an analysis is stale. */
+function deckSignature(cards: { cardId: number; count: number }[]): string {
+  return cards
+    .map((card) => `${card.cardId}x${card.count}`)
+    .sort()
+    .join(',');
+}
+
 const CARD_SET_CODE_REGEX = /^[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/i;
 
 @Injectable()
@@ -140,7 +159,16 @@ export class DecksService {
       [deck.id, userId, LANGUAGE],
     );
 
-    return { id: deck.id, name: deck.name, cards };
+    return {
+      id: deck.id,
+      name: deck.name,
+      cards,
+      insight: deck.insight,
+      insightGeneratedAt: deck.insightGeneratedAt?.toISOString() ?? null,
+      insightIsStale:
+        !!deck.insight && deck.insightSignature !== deckSignature(cards),
+      insightInstructions: deck.insightInstructions,
+    };
   }
 
   /**
@@ -292,6 +320,88 @@ export class DecksService {
         );
       }
     }
+
+    return this.getDeck(userId, deckId);
+  }
+
+  /**
+   * Asks the AI for a strategy analysis of the deck (game plan, combos, card
+   * interactions, weaknesses, tips) and saves it on the deck.
+   */
+  async generateInsight(
+    userId: number,
+    deckId: number,
+    instructions?: string,
+  ): Promise<IDeck> {
+    const deck = await this.getOwnedDeck(userId, deckId);
+
+    const rows: Array<{
+      cardId: number;
+      count: number;
+      name: string;
+      type: string;
+      humanReadableCardType: string | null;
+      frameType: string | null;
+      attribute: string | null;
+      race: string | null;
+      level: number | null;
+      atk: number | null;
+      def: number | null;
+      linkval: number | null;
+      scale: number | null;
+      archetype: string | null;
+      desc: string | null;
+      pend_desc: string | null;
+      monster_desc: string | null;
+    }> = await this.deckCardRepository.query(
+      `
+      SELECT
+        c."id" AS "cardId", dc."count", c."name", c."type",
+        c."humanReadableCardType", c."frameType", c."attribute", c."race",
+        c."level", c."atk", c."def", c."linkval", c."scale", c."archetype",
+        c."desc", c."pend_desc", c."monster_desc"
+      FROM "deck-cards" dc
+      JOIN "cards" c ON c."id" = dc."cardId"
+      WHERE dc."deckId" = $1
+      ORDER BY dc."position" ASC, dc."id" ASC
+    `,
+      [deck.id],
+    );
+    if (rows.length === 0) {
+      throw new BadRequestException('Add cards to the deck first');
+    }
+
+    const cards: CardForInsight[] = rows.map((row) => {
+      const isMonster = /monster/i.test(row.type);
+      return {
+        name: row.name,
+        count: row.count,
+        section: isExtraDeckFrame(row.frameType) ? 'Extra' : 'Main',
+        cardType: row.humanReadableCardType || row.type,
+        attribute: row.attribute,
+        monsterType: isMonster ? row.race : null,
+        level: row.level,
+        atk: row.atk,
+        def: row.def,
+        linkRating: row.linkval,
+        pendulumScale: row.scale,
+        archetype: row.archetype,
+        text: row.pend_desc ? row.monster_desc : row.desc,
+        pendulumEffect: row.pend_desc,
+      };
+    });
+
+    const extra = instructions?.trim() || null;
+    const insight = await this.translationService.analyzeDeck(
+      deck.name,
+      cards,
+      extra,
+    );
+    deck.insight = insight;
+    deck.insightInstructions = extra;
+    deck.insightGeneratedAt = new Date();
+    deck.insightSignature = deckSignature(rows);
+    await this.deckRepository.save(deck);
 
     return this.getDeck(userId, deckId);
   }

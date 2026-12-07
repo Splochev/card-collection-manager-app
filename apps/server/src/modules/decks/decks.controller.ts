@@ -25,6 +25,7 @@ import { DecksService } from './decks.service';
 import {
   DeckCardCountDto,
   DeckImportDto,
+  DeckInsightDto,
   DeckNameDto,
   ReorderDeckDto,
   SaveTranslationDto,
@@ -137,5 +138,19 @@ export class DecksController {
   ): Promise<IDeck> {
     const user = await this.usersService.getUser(req);
     return this.decksService.translateDeck(user.id, deckId, body);
+  }
+
+  @Post(':deckId/insight')
+  async generateInsight(
+    @Req() req: IRequest,
+    @Param('deckId', ParseIntPipe) deckId: number,
+    @Body() body: DeckInsightDto,
+  ): Promise<IDeck> {
+    const user = await this.usersService.getUser(req);
+    return this.decksService.generateInsight(
+      user.id,
+      deckId,
+      body.instructions,
+    );
   }
 }

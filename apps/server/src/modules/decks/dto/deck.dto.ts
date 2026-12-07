@@ -68,6 +68,14 @@ export class TranslateDeckDto {
   overwrite?: boolean;
 }
 
+export class DeckInsightDto {
+  /** Extra instructions from the player for this analysis. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  instructions?: string;
+}
+
 export class SaveTranslationDto {
   @IsString()
   @MaxLength(5000)
